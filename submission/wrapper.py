@@ -71,14 +71,17 @@ class Wrapper(ServedPolicy):
     def predict(self, images, state, prompt):
         q = np.asarray(state, dtype=np.float64)
 
+        # M5 는 전용 컨트롤러가 작동하지 않는다. 실측에서 3/3 모두 1389틱 동안
+        # 이벤트 0개로 종료됐다 (0.0%). pass-through 베이스라인이 53.3% 이므로
+        # M5 만 OpenWAM 원본에 맡긴다.
         if is_l1(prompt):
             policy = Conveyor
-        elif is_m5(prompt):
-            policy = Kitting
         elif is_r2(prompt):
             policy = Retrieval
         else:
             self.episode = None
+            if is_m5(prompt):
+                return self.base.predict(images, state, prompt)
             return self._shape(self.base.predict(images, state, prompt), q)
 
         if not isinstance(self.episode, policy) or self.episode.reset_seen(prompt, q):
