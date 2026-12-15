@@ -56,12 +56,13 @@ def hold_grip(actions, state):
 
 
 class Wrapper(ServedPolicy):
-    # 손가락이 오므라드는 타이밍만 늦춘다. 팔 궤적은 그대로 두고 손만 늦게 닫는다.
-    # 1 호출 = 16 action = 0.533 초이므로 4 호출 = 약 2.1 초.
-    # 기본값: M5 만 켠다. R2 와 L1 은 전용 컨트롤러가 3/3 성공을 낸 상태라
-    # 검증 없이 건드리지 않는다. 쓰려면 환경변수로 켤 것.
+    # 명령된 손가락 목표를 통째로 늦추는 외부 지연. 기본은 전부 꺼져 있다.
+    # M5 의 파지 지연은 m5_controller.GRASP_DELAY 로 컨트롤러 안에서 처리하므로
+    # 여기서 또 늦추면 어느 쪽 효과인지 가릴 수 없다.
+    # R2 / L1 컨트롤러는 **측정된** 손가락 값으로 국면을 판정하는데, 명령만 늦추면
+    # 그 피드백 루프가 어긋난다. 검증 전에는 켜지 말 것.
     GRIP_DELAY = {
-        "m5": int(os.environ.get("DEXBENCH_M5_GRIP_DELAY", "4")),
+        "m5": int(os.environ.get("DEXBENCH_M5_GRIP_DELAY", "0")),
         "r2": int(os.environ.get("DEXBENCH_R2_GRIP_DELAY", "0")),
         "l1": int(os.environ.get("DEXBENCH_L1_GRIP_DELAY", "0")),
     }
@@ -96,19 +97,14 @@ class Wrapper(ServedPolicy):
         self._prev_q = q
         self._calls += 1
 
-        # M5 는 전용 컨트롤러가 작동하지 않는다. 실측에서 3/3 모두 1389틱 동안
-        # 이벤트 0개로 종료됐다 (0.0%). pass-through 베이스라인이 53.3% 이므로
-        # M5 만 OpenWAM 원본에 맡긴다.
         if is_l1(prompt):
             policy, task = Conveyor, "l1"
+        elif is_m5(prompt):
+            policy, task = Kitting, "m5"
         elif is_r2(prompt):
             policy, task = Retrieval, "r2"
         else:
             self.episode = None
-            if is_m5(prompt):
-                return self._lag_grip(
-                    np.asarray(self.base.predict(images, state, prompt), dtype=np.float64),
-                    q, "m5")
             return self._shape(self.base.predict(images, state, prompt), q)
 
         if not isinstance(self.episode, policy) or self.episode.reset_seen(prompt, q):

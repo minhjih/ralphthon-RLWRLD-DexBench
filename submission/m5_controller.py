@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Phase and time management for the moving kit box."""
+import os
 from collections import deque
 from http.client import HTTPException
 
@@ -11,6 +12,11 @@ from m5_motion import (FINGERS, MAX_FOLLOW, THUMB, Grasp, carry, drop_point,
 from m5_planner import View, local_plan, start_plan
 from m5_vision import WRISTS, KitTracker, bolt_offset, hanging_bolt, measure
 from rby1 import DT, EXEC, HIGH, HORIZON, LOW, grip, wam_chunk
+
+
+# 파지가 감지된 뒤 손가락을 동결하기까지 기다리는 호출 수. 1 호출 = DT = 0.533 초.
+# 0 이면 원래 동작(감지 즉시 동결)이다.
+GRASP_DELAY = int(os.environ.get("DEXBENCH_M5_GRASP_DELAY", "4"))
 
 
 def is_m5(prompt):
@@ -29,6 +35,7 @@ class Kitting:
         self.hanging = None
         self.clear_thumb = False
         self.follow_steps = 0
+        self.hold_since = None
         self.plan = self.prev = self.locked = self.bias = self.retreat = None
         self.phase = "SCAN"
 
@@ -106,6 +113,14 @@ class Kitting:
             if state[37:41].mean() > .38 and grip(state)[2] > .855:
                 tip = hanging_bolt(images[WRISTS[0]])
             if not self.monitor.holding(state, self.prev, t, tip is not None):
+                self.hold_since = None
+                return self._pick(images, state)
+            # 파지가 감지됐다고 바로 동결하지 않는다. GRASP_DELAY 호출 동안 계속
+            # 집게 두어 손가락이 볼트를 더 감싸게 한 뒤 동결한다. 덜 감싼 채로
+            # 굳으면 운반 중에 미끄러진다.
+            if self.hold_since is None:
+                self.hold_since = self.index
+            if self.index - self.hold_since < GRASP_DELAY:
                 return self._pick(images, state)
             self.locked = self.prev[FINGERS].copy()
             self.hanging = tip
