@@ -10,6 +10,8 @@
 컨트롤러가 못 잡는 과제는 OpenWAM 원본에 후처리만 적용한다.
 """
 
+import os
+
 import cv2
 import numpy as np
 from base_client import CAMERAS, JOINT_NAMES, BaseClient
@@ -53,10 +55,17 @@ def hold_grip(actions, state):
 
 
 class Wrapper(ServedPolicy):
+    # M5 는 움직이는 키트 박스와 위상이 맞아야 한다. 에피소드 앞부분을 이만큼
+    # 버티면 전체 시퀀스가 그만큼 뒤로 밀린다. 1 호출 = 16 action = 0.533 초.
+    M5_DELAY_CALLS = int(os.environ.get("DEXBENCH_M5_DELAY", "4"))   # 약 2.1 초
+    RESET_RAD = 1.5          # 이 이상 관절이 튀면 새 에피소드로 본다
+
     def load(self, checkpoint, options):
         cv2.setNumThreads(1)
         self.base = BaseClient(timeout_s=10.)
         self.episode = None
+        self._prev_q = None
+        self._calls = 0
 
     def info(self):
         return {
@@ -71,6 +80,13 @@ class Wrapper(ServedPolicy):
     def predict(self, images, state, prompt):
         q = np.asarray(state, dtype=np.float64)
 
+        # 에피소드 경계: teleop_home 리셋은 큰 불연속으로 나타난다.
+        # 클라이언트가 에피소드 id 를 주지 않으므로 이 휴리스틱 외에 방법이 없다.
+        if self._prev_q is None or float(np.abs(q - self._prev_q).max()) > self.RESET_RAD:
+            self._calls = 0
+        self._prev_q = q
+        self._calls += 1
+
         # M5 는 전용 컨트롤러가 작동하지 않는다. 실측에서 3/3 모두 1389틱 동안
         # 이벤트 0개로 종료됐다 (0.0%). pass-through 베이스라인이 53.3% 이므로
         # M5 만 OpenWAM 원본에 맡긴다.
@@ -81,6 +97,9 @@ class Wrapper(ServedPolicy):
         else:
             self.episode = None
             if is_m5(prompt):
+                # 앞 M5_DELAY_CALLS 회는 현재 자세를 유지해 시퀀스를 뒤로 민다.
+                if self._calls <= self.M5_DELAY_CALLS:
+                    return np.tile(q, (self.base.horizon, 1))
                 return self.base.predict(images, state, prompt)
             return self._shape(self.base.predict(images, state, prompt), q)
 
